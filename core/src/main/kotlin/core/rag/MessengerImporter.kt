@@ -1,12 +1,30 @@
 package core.rag
 
 import core.db.ChatDatabase
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.Path
+
+@Serializable
+private data class E2eeExport(
+    val participants: List<String> = emptyList(),
+    val threadName: String = "Untitled Thread",
+    val messages: List<E2eeMessage> = emptyList()
+)
+
+@Serializable
+private data class E2eeMessage(
+    val senderName: String = "",
+    val timestamp: Long = 0L,
+    val text: String? = null,
+    val type: String? = null,
+    val isUnsent: Boolean = false
+)
 
 data class ParsedMessage(
     val senderName: String,
@@ -32,6 +50,7 @@ data class ImportResult(
 
 object MessengerImporter {
     private val MESSAGE_FILE_REGEX = Regex("""^message_(\d+)\.json$""", RegexOption.IGNORE_CASE)
+    private val IGNORED_FILES = setOf("export_report.json")
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -39,8 +58,12 @@ object MessengerImporter {
 
     fun parseFile(path: Path, fixMetaEncoding: Boolean = true): ParsedThread {
         val rawJson = Files.readString(path, Charsets.UTF_8)
-        val fallbackTitle = path.parent?.fileName?.toString()
-            ?: path.fileName.toString().removeSuffix(".json")
+        val fileStem = path.fileName.toString().removeSuffix(".json")
+        val fallbackTitle = if (MESSAGE_FILE_REGEX.matches(path.fileName.toString())) {
+            path.parent?.fileName?.toString() ?: fileStem
+        } else {
+            fileStem
+        }
         return parseJson(rawJson, fallbackTitle = fallbackTitle, fixMetaEncoding = fixMetaEncoding)
     }
 
@@ -49,6 +72,11 @@ object MessengerImporter {
         fallbackTitle: String = "Imported Thread",
         fixMetaEncoding: Boolean = true
     ): ParsedThread {
+        val root = json.parseToJsonElement(rawJson).jsonObject
+        if ("threadName" in root) {
+            return parseE2eeJson(rawJson, fallbackTitle)
+        }
+
         val export = json.decodeFromString(MessengerExport.serializer(), rawJson)
         val clean: (String) -> String = { text ->
             if (fixMetaEncoding) decodeMetaUtf8(text) else text
@@ -85,6 +113,35 @@ object MessengerImporter {
         )
     }
 
+    private fun parseE2eeJson(rawJson: String, fallbackTitle: String): ParsedThread {
+        val export = json.decodeFromString(E2eeExport.serializer(), rawJson)
+        val participants = export.participants.filter { it.isNotBlank() }
+        val messages = export.messages
+            .mapNotNull { msg ->
+                if (msg.isUnsent) return@mapNotNull null
+                if (msg.type != null && msg.type != "text") return@mapNotNull null
+                val text = msg.text?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                ParsedMessage(
+                    senderName = msg.senderName,
+                    timestampMs = msg.timestamp,
+                    content = text
+                )
+            }
+            .distinctBy { Triple(it.senderName, it.timestampMs, it.content) }
+            .sortedBy { it.timestampMs }
+
+        val resolvedTitle = export.threadName
+            .takeIf { it.isNotBlank() && it != "Untitled Thread" }
+            ?: fallbackTitle
+
+        return ParsedThread(
+            title = resolvedTitle,
+            participants = participants,
+            messages = messages,
+            threadId = resolvedTitle
+        )
+    }
+
     fun discoverThreadFileGroups(path: Path): List<List<Path>> {
         if (Files.isRegularFile(path)) {
             return listOf(listOf(path))
@@ -93,14 +150,16 @@ object MessengerImporter {
             return emptyList()
         }
 
-        val matchedFiles = Files.walk(path).use { stream ->
+        val allJsonFiles = Files.walk(path).use { stream ->
             stream
                 .filter { Files.isRegularFile(it) }
-                .filter { MESSAGE_FILE_REGEX.matches(it.fileName.toString()) }
+                .filter { it.fileName.toString().endsWith(".json", ignoreCase = true) }
+                .filter { it.fileName.toString().lowercase() !in IGNORED_FILES }
                 .toList()
         }
 
-        return matchedFiles
+        val standardFiles = allJsonFiles.filter { MESSAGE_FILE_REGEX.matches(it.fileName.toString()) }
+        val standardGroups = standardFiles
             .groupBy { it.toAbsolutePath().normalize().parent }
             .entries
             .sortedBy { it.key.toString() }
@@ -112,6 +171,13 @@ object MessengerImporter {
                     }.thenBy { it.fileName.toString() }
                 )
             }
+
+        val standaloneFiles = allJsonFiles
+            .filterNot { MESSAGE_FILE_REGEX.matches(it.fileName.toString()) }
+            .sortedBy { it.toString() }
+            .map { listOf(it) }
+
+        return standardGroups + standaloneFiles
     }
 
     fun parseThreadFiles(paths: List<Path>, fixMetaEncoding: Boolean = true): ParsedThread {

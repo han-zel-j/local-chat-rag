@@ -13,9 +13,11 @@ private data class CliOptions(
     val embedModel: String = "nomic-embed-text",
     val chatModel: String = "qwen2.5:1.5b",
     val topK: Int = 3,
+    val minScore: Double = 0.0,
     val windowSize: Int = 3,
     val overlap: Int = 1,
-    val threadId: String? = null
+    val threadId: String? = null,
+    val forceReindex: Boolean = false
 )
 
 fun main(args: Array<String>) {
@@ -46,30 +48,60 @@ fun main(args: Array<String>) {
 
 private fun runImport(options: CliOptions, positionals: List<String>) {
     if (positionals.size != 1) {
-        System.err.println("Error: 'import' requires a single JSON file path.")
+        System.err.println("Error: 'import' requires a single JSON file or folder path.")
         printUsage()
         return
     }
 
-    val jsonPath = Path.of(positionals.single())
-    if (!Files.exists(jsonPath)) {
-        System.err.println("Error: file not found: $jsonPath")
+    val targetPath = Path.of(positionals.single())
+    if (!Files.exists(targetPath)) {
+        System.err.println("Error: path not found: $targetPath")
         return
     }
 
     val ollama = OllamaClient(model = options.embedModel, chatModel = options.chatModel)
     ChatDatabase(options.dbPath).use { db ->
-        val result = MessengerImporter.importAndIndex(
-            path = jsonPath,
+        val results = MessengerImporter.importPath(
+            path = targetPath,
             db = db,
             ollamaClient = ollama,
             windowSize = options.windowSize,
-            overlap = options.overlap
+            overlap = options.overlap,
+            forceReindex = options.forceReindex
         )
-        println(
-            "Indexed '${result.threadId}' into ${options.dbPath} " +
-                "(${result.messageCount} messages, ${result.chunkCount} chunks, ${result.embeddingCount} embeddings)."
-        )
+
+        if (results.isEmpty()) {
+            println("No Messenger message_*.json files found under: $targetPath")
+            return
+        }
+
+        for (result in results) {
+            when {
+                result.skippedReindex && result.messageCount == 0 ->
+                    println("Skipped '${result.threadId}' (no text messages found).")
+                result.skippedReindex ->
+                    println(
+                        "Up to date: '${result.threadId}' " +
+                            "(${result.messageCount} messages, ${result.chunkCount} chunks, 0 new embeddings)."
+                    )
+                else ->
+                    println(
+                        "Indexed '${result.threadId}' into ${options.dbPath} " +
+                            "(+${result.newMessageCount} new, ${result.messageCount} total messages, " +
+                            "${result.chunkCount} chunks, ${result.embeddingCount} embeddings)."
+                    )
+            }
+        }
+
+        if (results.size > 1) {
+            val totalNew = results.sumOf { it.newMessageCount }
+            val totalEmbeddings = results.sumOf { it.embeddingCount }
+            val skippedCount = results.count { it.skippedReindex }
+            println(
+                "Total: ${results.size} threads, +$totalNew new messages, " +
+                    "$totalEmbeddings embeddings written, $skippedCount skipped."
+            )
+        }
     }
 }
 
@@ -116,6 +148,7 @@ private fun askAndPrint(engine: RagEngine, question: String, options: CliOptions
     val result = engine.ask(
         question = question,
         topK = options.topK,
+        minScore = options.minScore,
         threadId = options.threadId
     )
     println("\nassistant> ${result.answer}")
@@ -157,6 +190,10 @@ private fun parseArgs(rawArgs: List<String>): Pair<CliOptions, List<String>> {
                 options = options.copy(topK = requireInt(requireValue(rawArgs, i, arg), arg))
                 i += 2
             }
+            "--min-score" -> {
+                options = options.copy(minScore = requireScore(requireValue(rawArgs, i, arg), arg))
+                i += 2
+            }
             "--window" -> {
                 options = options.copy(windowSize = requireInt(requireValue(rawArgs, i, arg), arg))
                 i += 2
@@ -168,6 +205,10 @@ private fun parseArgs(rawArgs: List<String>): Pair<CliOptions, List<String>> {
             "--thread" -> {
                 options = options.copy(threadId = requireValue(rawArgs, i, arg))
                 i += 2
+            }
+            "--reindex" -> {
+                options = options.copy(forceReindex = true)
+                i += 1
             }
             else -> {
                 if (arg.startsWith("--")) {
@@ -194,13 +235,21 @@ private fun requireInt(value: String, flag: String): Int {
         ?: throw IllegalArgumentException("Expected integer for $flag, got '$value'")
 }
 
+private fun requireScore(value: String, flag: String): Double {
+    val parsed = value.toDoubleOrNull()
+    if (parsed == null || !parsed.isFinite() || parsed !in -1.0..1.0) {
+        throw IllegalArgumentException("Expected number between -1.0 and 1.0 for $flag, got '$value'")
+    }
+    return parsed
+}
+
 private fun printUsage() {
     println(
         """
         Usage:
-          import <path-to-message_1.json> [--db <path>] [--model <embed>] [--window <n>] [--overlap <n>]
-          ask <question> [--db <path>] [--top-k <k>] [--thread <id>] [--model <embed>] [--chat-model <model>]
-          chat [--db <path>] [--top-k <k>] [--thread <id>] [--model <embed>] [--chat-model <model>]
+          import <path-to-json-or-folder> [--db <path>] [--model <embed>] [--window <n>] [--overlap <n>] [--reindex]
+          ask <question> [--db <path>] [--top-k <k>] [--min-score <score>] [--thread <id>] [--model <embed>] [--chat-model <model>]
+          chat [--db <path>] [--top-k <k>] [--min-score <score>] [--thread <id>] [--model <embed>] [--chat-model <model>]
         """.trimIndent()
     )
 }

@@ -7,6 +7,9 @@ CREATE TABLE IF NOT EXISTS messages (
     timestamp_ms INTEGER NOT NULL
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_dedup
+ON messages (thread_id, sender_name, content, timestamp_ms);
+
 -- 2. Contextual chunks (rolling window of 6 messages, 2-message overlap)
 CREATE TABLE IF NOT EXISTS message_chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -17,6 +20,9 @@ CREATE TABLE IF NOT EXISTS message_chunks (
     FOREIGN KEY (start_message_id) REFERENCES messages(id),
     FOREIGN KEY (end_message_id) REFERENCES messages(id)
 );
+
+CREATE INDEX IF NOT EXISTS idx_chunks_thread_id
+ON message_chunks (thread_id);
 
 -- 3. Vector embeddings linked back to each chunk
 CREATE TABLE IF NOT EXISTS chunk_embeddings (

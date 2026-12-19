@@ -1,6 +1,7 @@
 package core.db
 
 import core.rag.MessageChunk
+import core.rag.ParsedMessage
 import core.rag.StoredMessage
 import kotlinx.serialization.builtins.FloatArraySerializer
 import kotlinx.serialization.json.Json
@@ -77,6 +78,29 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
         }
     }
 
+    fun insertMessagesIgnoreDuplicates(threadId: String, messages: List<ParsedMessage>): Int {
+        if (messages.isEmpty()) return 0
+
+        val sql = """
+            INSERT OR IGNORE INTO messages (thread_id, sender_name, content, timestamp_ms)
+            VALUES (?, ?, ?, ?)
+        """.trimIndent()
+
+        return inTransaction {
+            var inserted = 0
+            connection.prepareStatement(sql).use { stmt ->
+                for (msg in messages) {
+                    stmt.setString(1, threadId)
+                    stmt.setString(2, msg.senderName)
+                    stmt.setString(3, msg.content)
+                    stmt.setLong(4, msg.timestampMs)
+                    inserted += stmt.executeUpdate()
+                }
+            }
+            inserted
+        }
+    }
+
     fun getMessagesByThread(threadId: String): List<StoredMessage> {
         val sql = """
             SELECT id, thread_id, sender_name, content, timestamp_ms
@@ -140,6 +164,86 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
         }
     }
 
+    fun getIndexedChunksByThread(threadId: String): List<StoredChunk> {
+        val sql = """
+            SELECT c.id, c.thread_id, c.start_message_id, c.end_message_id, c.chunk_text, e.model_name
+            FROM message_chunks c
+            INNER JOIN chunk_embeddings e ON e.chunk_id = c.id
+            WHERE c.thread_id = ?
+            ORDER BY c.id ASC
+        """.trimIndent()
+
+        val chunks = mutableListOf<StoredChunk>()
+        connection.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, threadId)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    chunks.add(
+                        StoredChunk(
+                            id = rs.getLong("id"),
+                            threadId = rs.getString("thread_id"),
+                            startMessageId = rs.getLong("start_message_id"),
+                            endMessageId = rs.getLong("end_message_id"),
+                            chunkText = rs.getString("chunk_text"),
+                            modelName = rs.getString("model_name")
+                        )
+                    )
+                }
+            }
+        }
+        return chunks
+    }
+
+    fun replaceThreadChunksAndEmbeddings(
+        threadId: String,
+        chunks: List<MessageChunk>,
+        embeddings: List<FloatArray>,
+        modelName: String
+    ) {
+        require(chunks.size == embeddings.size) {
+            "Chunk count (${chunks.size}) must match embedding count (${embeddings.size})."
+        }
+
+        inTransaction {
+            connection.prepareStatement("DELETE FROM message_chunks WHERE thread_id = ?").use { stmt ->
+                stmt.setString(1, threadId)
+                stmt.executeUpdate()
+            }
+
+            val insertChunkSql = """
+                INSERT INTO message_chunks (thread_id, start_message_id, end_message_id, chunk_text)
+                VALUES (?, ?, ?, ?)
+            """.trimIndent()
+            val insertEmbeddingSql = """
+                INSERT OR REPLACE INTO chunk_embeddings (chunk_id, embedding_json, model_name)
+                VALUES (?, ?, ?)
+            """.trimIndent()
+
+            connection.prepareStatement(insertChunkSql, Statement.RETURN_GENERATED_KEYS).use { chunkStmt ->
+                connection.prepareStatement(insertEmbeddingSql).use { embStmt ->
+                    for ((chunk, vector) in chunks.zip(embeddings)) {
+                        chunkStmt.setString(1, chunk.threadId)
+                        chunkStmt.setLong(2, chunk.startMessageId)
+                        chunkStmt.setLong(3, chunk.endMessageId)
+                        chunkStmt.setString(4, chunk.chunkText)
+                        chunkStmt.executeUpdate()
+
+                        val chunkId = chunkStmt.generatedKeys.use { keys ->
+                            check(keys.next()) { "Failed to retrieve generated id for inserted chunk." }
+                            keys.getLong(1)
+                        }
+
+                        val embeddingJson = Json.encodeToString(FloatArraySerializer(), vector)
+                        embStmt.setLong(1, chunkId)
+                        embStmt.setString(2, embeddingJson)
+                        embStmt.setString(3, modelName)
+                        embStmt.executeUpdate()
+                    }
+                }
+            }
+        }
+    }
+
     fun loadAllEmbeddings(): List<Pair<StoredChunk, FloatArray>> {
         val sql = """
             SELECT c.id, c.thread_id, c.start_message_id, c.end_message_id, c.chunk_text,
@@ -169,6 +273,25 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
             }
         }
         return results
+    }
+
+    private fun <T> inTransaction(block: () -> T): T {
+        val previousAutoCommit = connection.autoCommit
+        connection.autoCommit = false
+        try {
+            val result = block()
+            connection.commit()
+            return result
+        } catch (e: Throwable) {
+            try {
+                connection.rollback()
+            } catch (rollbackError: Throwable) {
+                e.addSuppressed(rollbackError)
+            }
+            throw e
+        } finally {
+            connection.autoCommit = previousAutoCommit
+        }
     }
 
     override fun close() {

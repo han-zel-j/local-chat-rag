@@ -7,7 +7,8 @@ import kotlinx.serialization.Serializable
 data class MessengerExport(
     val participants: List<Participant> = emptyList(),
     val messages: List<MessengerMessage> = emptyList(),
-    val title: String = "Untitled Thread"
+    val title: String = "Untitled Thread",
+    @SerialName("thread_path") val threadPath: String? = null
 )
 
 @Serializable

@@ -26,3 +26,8 @@ bin/
 
 # VS Code workspace settings
 .vscode/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm

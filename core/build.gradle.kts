@@ -1,6 +1,6 @@
 plugins {
-    kotlin("jvm") version "2.5.0"
-    kotlin("plugin.serialization") version "2.5.0"
+    kotlin("jvm")
+    kotlin("plugin.serialization")
 }
 
 group = "com.localchatrag"

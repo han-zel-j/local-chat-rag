@@ -3,4 +3,4 @@ plugins {
 }
 
 rootProject.name = "local-chat-rag"
-include("core")
+include("core", "cli")

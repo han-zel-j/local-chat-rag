@@ -104,14 +104,14 @@ Optional flags: `--host` (`127.0.0.1`), `--port` (`8080`), `--db` (`local-chat-r
 Example PowerShell requests:
 
 ```powershell
-Invoke-RestMethod -Uri "[http://127.0.0.1:8080/health](http://127.0.0.1:8080/health)" | ConvertTo-Json
-Invoke-RestMethod -Uri "[http://127.0.0.1:8080/threads](http://127.0.0.1:8080/threads)" | ConvertTo-Json
+Invoke-RestMethod -Uri "http://127.0.0.1:8080/health" | ConvertTo-Json
+Invoke-RestMethod -Uri "http://127.0.0.1:8080/threads" | ConvertTo-Json
 
 $importBody = @{ path = "sample-data/message_1.json" } | ConvertTo-Json
-Invoke-RestMethod -Uri "[http://127.0.0.1:8080/import](http://127.0.0.1:8080/import)" -Method Post -ContentType "application/json" -Body $importBody | ConvertTo-Json -Depth 4
+Invoke-RestMethod -Uri "http://127.0.0.1:8080/import" -Method Post -ContentType "application/json" -Body $importBody | ConvertTo-Json -Depth 4
 
 $askBody = @{ question = "What time and room is the defense prep meeting?"; topK = 2 } | ConvertTo-Json
-Invoke-RestMethod -Uri "[http://127.0.0.1:8080/ask](http://127.0.0.1:8080/ask)" -Method Post -ContentType "application/json" -Body $askBody | ConvertTo-Json -Depth 4
+Invoke-RestMethod -Uri "http://127.0.0.1:8080/ask" -Method Post -ContentType "application/json" -Body $askBody | ConvertTo-Json -Depth 4
 ```
 
 Error responses return `{ "error": "..." }` with `400` (invalid JSON or parameters), `404` (missing path), `422` (unparseable Messenger JSON), or `502` (Ollama error or unreachable).

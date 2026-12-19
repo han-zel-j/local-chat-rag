@@ -18,6 +18,14 @@ data class StoredChunk(
     val modelName: String
 )
 
+data class ThreadSummary(
+    val threadId: String,
+    val messageCount: Int,
+    val chunkCount: Int,
+    val firstTimestampMs: Long,
+    val lastTimestampMs: Long
+)
+
 class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
     private val connection: Connection = DriverManager.getConnection("jdbc:sqlite:$dbPath")
 
@@ -293,7 +301,37 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
             connection.autoCommit = previousAutoCommit
         }
     }
+    fun listThreads(): List<ThreadSummary> {
+        val sql = """
+            SELECT
+                m.thread_id,
+                COUNT(*) AS message_count,
+                (SELECT COUNT(*) FROM message_chunks c WHERE c.thread_id = m.thread_id) AS chunk_count,
+                MIN(m.timestamp_ms) AS first_timestamp_ms,
+                MAX(m.timestamp_ms) AS last_timestamp_ms
+            FROM messages m
+            GROUP BY m.thread_id
+            ORDER BY last_timestamp_ms DESC
+        """.trimIndent()
 
+        val threads = mutableListOf<ThreadSummary>()
+        connection.createStatement().use { stmt ->
+            stmt.executeQuery(sql).use { rs ->
+                while (rs.next()) {
+                    threads.add(
+                        ThreadSummary(
+                            threadId = rs.getString("thread_id"),
+                            messageCount = rs.getInt("message_count"),
+                            chunkCount = rs.getInt("chunk_count"),
+                            firstTimestampMs = rs.getLong("first_timestamp_ms"),
+                            lastTimestampMs = rs.getLong("last_timestamp_ms")
+                        )
+                    )
+                }
+            }
+        }
+        return threads
+    }
     override fun close() {
         connection.close()
     }

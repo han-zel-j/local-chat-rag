@@ -1,0 +1,29 @@
+{
+  "participants": [
+    { "name": "Alex" },
+    { "name": "Jamie" }
+  ],
+  "messages": [
+    {
+      "sender_name": "Alex",
+      "timestamp_ms": 1765800000000,
+      "content": "Hey, what time are we meeting for the project defense prep?"
+    },
+    {
+      "sender_name": "Jamie",
+      "timestamp_ms": 1765800060000,
+      "content": "Let's meet at 2:00 PM in Room 302. Don't forget the slides!"
+    },
+    {
+      "sender_name": "Alex",
+      "timestamp_ms": 1765800120000,
+      "content": "Got it, I'll bring my laptop and the Ktor backend demo."
+    },
+    {
+      "sender_name": "Jamie",
+      "timestamp_ms": 1765800180000,
+      "content": "Perfect. Also remember we switched from MariaDB to SQLite for the local version."
+    }
+  ],
+  "title": "Project Defense Group"
+}

@@ -36,6 +36,8 @@ class OllamaClientTest {
             assertEquals("POST", capturedMethod.get())
             val payload = Json.parseToJsonElement(capturedBody.get()!!).jsonObject
             assertEquals("nomic-embed-text", payload["model"]?.jsonPrimitive?.content)
+            assertEquals("30s", payload["keep_alive"]?.jsonPrimitive?.content)
+            assertTrue(payload.getValue("options").jsonObject.getValue("num_thread").jsonPrimitive.content.toInt() in 1..8)
             assertEquals(
                 listOf("search_document: First doc", "search_document: Second doc"),
                 payload["input"]?.jsonArray?.map { it.jsonPrimitive.content }
@@ -114,6 +116,8 @@ class OllamaClientTest {
             assertEquals("POST", capturedMethod.get())
             val payload = Json.parseToJsonElement(capturedBody.get()!!).jsonObject
             assertEquals("qwen2.5:1.5b", payload["model"]?.jsonPrimitive?.content)
+            assertEquals("60s", payload["keep_alive"]?.jsonPrimitive?.content)
+            assertTrue(payload.getValue("options").jsonObject.getValue("num_thread").jsonPrimitive.content.toInt() in 1..8)
             assertEquals(false, payload["stream"]?.jsonPrimitive?.booleanOrNull)
 
             val sentMessages = payload["messages"]?.jsonArray

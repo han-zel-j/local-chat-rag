@@ -1,124 +1,74 @@
-# local-chat-rag
+# Local Chat RAG
 
-A lightweight, fully local Retrieval-Augmented Generation (RAG) engine written in Kotlin for indexing and querying private Facebook Messenger JSON exports. Chats, SQLite embeddings, and LLM inference stay on your machine via Ollama.
+I usually remember one word from a group chat, like *slides*, but forget who sent the message or which group it was in. I built this Windows app so I could search my exported Messenger chats in one place and read the original exchange.
 
-## Architecture
+![Local Chat RAG showing the latest message in the sample group in dark mode](docs/screenshots/latest.png)
 
-Multi-module Gradle project (Kotlin `2.5.0`, Gradle `9.8.1`, JDK `25`):
+## Try it with four messages
 
-- **`:core`** — Reusable RAG library:
-  - SQLite persistence (`ChatDatabase`, `/db/schema.sql`) with unique message deduplication and cascading chunk/embedding cleanup
-  - Messenger JSON importer (`MessengerImporter`) with Meta UTF-8 mojibake repair, `thread_path`-based thread IDs, recursive multi-file folder merging (`message_1.json`, `message_2.json`, ...), and batched embeddings
-  - Rolling-window chunking (`ChatChunker`) and cosine similarity ranking (`VectorMath`)
-  - Zero-dependency Ollama HTTP client (`OllamaClient` via `java.net.http.HttpClient`) for `/api/embed` and `/api/chat`
-  - Grounded Q&A orchestrator (`RagEngine`) with numbered source citations
-- **`:cli`** — Interactive command-line interface (`import`, `ask`, `chat`)
-- **`:server`** — Local loopback HTTP API (`127.0.0.1:8080`) built with Ktor `3.6.3` (`CIO` engine)
+If you have the Windows build, extract the entire folder and open **Local Chat RAG.exe**. Keep the folders beside it. Java is included. If you cloned the repo, see [Run from source](#run-from-source).
 
-## Prerequisites
+1. On first launch, enter `Alex` as the display name. You can change it later in **Profile**.
+2. Switch to **AI off**. Open **Import**, choose **File**, pick [sample-data/message_1.json](sample-data/message_1.json) from this repo and click **Import**.
+3. Select **Project Defense Group** in the sidebar. Try these questions with the sample selected.
 
-- **JDK 25**
-- **[Ollama](https://ollama.com/)** running locally at `http://localhost:11434`
-
-Pull the default models (sized for ~8 GB RAM / CPU-only laptops):
-
-```powershell
-ollama pull nomic-embed-text   # Embeddings (274 MB)
-ollama pull qwen2.5:1.5b       # Local chat model (986 MB)
-```
-
-*(If memory is tight, pass a smaller model such as `llama3.2:1b` via `--chat-model`.)*
-
-## Build & Test
-
-Run all offline unit tests and build every module (no Ollama required):
-
-```powershell
-.\gradlew.bat :core:test :cli:build :server:build
-```
-
-Run the live integration tests against your local Ollama instance:
-
-```powershell
-$env:RUN_OLLAMA_TESTS = "true"
-.\gradlew.bat :core:test --rerun
-Remove-Item Env:RUN_OLLAMA_TESTS
-```
-
-## Standalone Launchers (`installDist`)
-
-Generate standalone `.bat` (and Unix shell) launchers to skip Gradle startup overhead:
-
-```powershell
-.\gradlew.bat :cli:installDist :server:installDist
-```
-
-Run them from the repository root so default relative paths (`local-chat-rag.db`, `sample-data/`) resolve there, or pass `--db <path>`.
-
-### CLI (`cli.bat`)
-
-```powershell
-# Import a single export file or an entire Messenger folder recursively
-.\cli\build\install\cli\bin\cli.bat import sample-data
-
-# Ask a single grounded question
-.\cli\build\install\cli\bin\cli.bat ask "What time and room is the defense prep meeting?"
-
-# Start an interactive chat session (type 'exit' to quit)
-.\cli\build\install\cli\bin\cli.bat chat
-```
-
-*(Or run via Gradle with `.\gradlew.bat :cli:run --console=plain -q --args="..."`.)*
-
-**CLI Commands & Flags**
-
-| Command | Usage |
+| Type this | What to look for |
 | --- | --- |
-| `import` | `import <path-to-json-or-folder> [--db <path>] [--model <embed>] [--window <n>] [--overlap <n>] [--reindex]` |
-| `ask` | `ask <question> [--db <path>] [--top-k <k>] [--min-score <score>] [--thread <id>] [--model <embed>] [--chat-model <model>]` |
-| `chat` | `chat [--db <path>] [--top-k <k>] [--min-score <score>] [--thread <id>] [--model <embed>] [--chat-model <model>]` |
+| `search: slides` | The meeting is at 2:00 PM in Room 302. |
+| `How many messages did I send?` | Alex sent two of the four messages. |
+| `What's the latest message?` | The group switched from MariaDB to SQLite for the local version. |
 
-Defaults: `--db local-chat-rag.db`, `--model nomic-embed-text`, `--chat-model qwen2.5:1.5b`, `--top-k 3`, `--min-score 0.0`, `--window 3`, `--overlap 1`.
+![Light mode showing two sent messages with AI off](docs/screenshots/count.png)
 
-Re-importing unchanged files skips re-embedding automatically. Use `--reindex` to force rebuilding chunks and embeddings.
+These edited previews show the sample conversation. Names, initials and the import path are blurred.
 
-### Local API Server (`server.bat`)
+## Why I kept the AI switch
+
+I tested this on an i5-7200U laptop with 8 GB of RAM and Intel HD Graphics 620. At one point Task Manager showed over 90% memory usage with IntelliJ open. Closing the IDE and running the app separately made a big difference on my laptop.
+
+That also changed how I tested the app. I wanted the answer to “How many messages did I send?” to stay the same even if I closed Ollama. SQLite handles counts, dates and exact searches. You can use those features without installing a model.
+
+**AI auto** adds a way to ask questions when you don't remember the exact words. The app retrieves relevant parts of the chat and passes them to a local model. That's the retrieval part of retrieval-augmented generation (RAG).
+
+### What worked and what didn't
+
+During one test, I asked for the meeting time and room. The small model couldn't give an answer the app could verify, but the first source had the exact line about Room 302. That's why I kept the original messages one click away.
+
+Try asking `Ano ang pinag-usapan namin kahapon?` in a selected chat. For mixed Ilocano, Filipino and English conversations, I found it more useful to show dated highlights in the speakers' own words. A highlight can miss context. Expand the sources to read the exchange.
+
+## Using your own export
+
+Choose a Messenger JSON file or a folder containing the extracted message files. Set **Profile** to the exact sender name in your export if you want the app to recognize your messages. **Refresh** reloads the local index. To see newer messages, import a newer export.
+
+- The packaged app saves messages and your profile in `%LOCALAPPDATA%\LocalChatRAG\chats.db` by default. The database is unencrypted. **Clear history** clears the questions and answers on screen. Imported messages remain in the database.
+- The local server listens on `127.0.0.1:8080`. Other programs on your computer can query it while it runs.
+- AI features send message text to the configured Ollama server for indexing and questions. The desktop defaults to local Ollama. Check your endpoint and model before using private conversations.
+
+## Optional local AI
+
+With [Ollama](https://ollama.com/) installed and running, these are the models I used.
 
 ```powershell
-.\server\build\install\server\bin\server.bat
+ollama pull nomic-embed-text
+ollama pull qwen2.5:1.5b
 ```
 
-Optional flags: `--host` (`127.0.0.1`), `--port` (`8080`), `--db` (`local-chat-rag.db`), `--model` (`nomic-embed-text`), `--chat-model` (`qwen2.5:1.5b`), `--ollama-url` (`http://localhost:11434`).
+Switch to **AI auto**. If you imported with AI off, open **Import** and click **Finish AI indexing**. No need to import the files again.
 
-*(Note: Ktor logs a harmless `No SLF4J providers were found` notice on startup because no logging backend is bundled.)*
+Have a larger chat model installed? Open **Models**, refresh the list and choose one. The suggestion is a rough estimate based on RAM, CPU count and model file size. Changing the chat model leaves the search index intact.
 
-**Endpoints**
+## Run from source
 
-| Method & Path | Request Body | Response |
-| --- | --- | --- |
-| `GET /health` | — | `{ status, dbPath, embedModel, chatModel }` |
-| `GET /threads` | — | `[{ threadId, messageCount, chunkCount, firstTimestampMs, lastTimestampMs }]` |
-| `POST /import` | `{ path, windowSize?, overlap?, forceReindex? }` | `{ results: [...], totalThreads, totalNewMessages, totalEmbeddings, skippedCount }` |
-| `POST /ask` | `{ question, topK?, minScore?, threadId? }` | `{ question, answer, sources: [{ threadId, startMessageId, endMessageId, chunkText, modelName, score }] }` |
-
-Example PowerShell requests:
+Install JDK 25 and run this in PowerShell from the repo folder. The first build needs internet access for dependencies.
 
 ```powershell
-Invoke-RestMethod -Uri "http://127.0.0.1:8080/health" | ConvertTo-Json
-Invoke-RestMethod -Uri "http://127.0.0.1:8080/threads" | ConvertTo-Json
-
-$importBody = @{ path = "sample-data/message_1.json" } | ConvertTo-Json
-Invoke-RestMethod -Uri "http://127.0.0.1:8080/import" -Method Post -ContentType "application/json" -Body $importBody | ConvertTo-Json -Depth 4
-
-$askBody = @{ question = "What time and room is the defense prep meeting?"; topK = 2 } | ConvertTo-Json
-Invoke-RestMethod -Uri "http://127.0.0.1:8080/ask" -Method Post -ContentType "application/json" -Body $askBody | ConvertTo-Json -Depth 4
+.\Start-LocalChatRAG.bat
 ```
 
-Error responses return `{ "error": "..." }` with `400` (invalid JSON or parameters), `404` (missing path), `422` (unparseable Messenger JSON), or `502` (Ollama error or unreachable).
+Keep the terminal open while the app runs. After editing the source, add `--rebuild`. The source launcher will use an existing `real-chats.db` in the project root if present.
 
-## Privacy & Export Notes
+I used Kotlin, Compose Desktop, Ktor and SQLite. The [developer guide](docs/development.md) covers packaging, tests, the CLI, the local API and how the app checks citations.
 
-- The API server binds to `127.0.0.1` by default so private chat data stays local.
-- Local SQLite files (`*.db`, `*.db-wal`, `*.db-shm`) are listed in `.gitignore`.
-- Standard Meta JSON exports exclude end-to-end encrypted Messenger threads (those require a separate encrypted backup download).
-- Avoid setting `--min-score` / `minScore` too aggressively—neighboring topics (e.g., meetings vs. exams) can score around `0.5–0.65` with `nomic-embed-text`, and the strict system prompt prevents hallucinating unsupported answers.
+## License
+
+[MIT](LICENSE)

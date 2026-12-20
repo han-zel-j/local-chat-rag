@@ -37,3 +37,10 @@ tasks.test {
     useJUnitPlatform()
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
+// Stage runtime jars once so normal launches do not need a Gradle daemon.
+tasks.register<Sync>("stageLocalRuntime") {
+    from(tasks.named("jar"))
+    from(configurations.runtimeClasspath)
+    into(layout.buildDirectory.dir("local-runtime"))
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+}

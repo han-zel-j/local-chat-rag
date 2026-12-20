@@ -55,6 +55,70 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
         }
     }
 
+    // A missing row means setup has never run. An empty string means the user skipped the name.
+    fun desktopName(): String? = connection.createStatement().use { stmt ->
+        stmt.executeQuery("SELECT display_name FROM desktop_profile WHERE id = 1").use {
+            if (it.next()) it.getString(1) else null
+        }
+    }
+
+    fun saveDesktopName(name: String) {
+        connection.prepareStatement("INSERT OR REPLACE INTO desktop_profile(id, display_name) VALUES (1, ?)").use {
+            it.setString(1, name)
+            it.executeUpdate()
+        }
+    }
+
+    internal fun deferIndex(thread: String, window: Int, overlap: Int) {
+        connection.prepareStatement("INSERT OR REPLACE INTO pending_index VALUES (?, ?, ?)").use {
+            it.setString(1, thread)
+            it.setInt(2, window)
+            it.setInt(3, overlap)
+            it.executeUpdate()
+        }
+    }
+
+    fun pendingIndexes(): List<Triple<String, Int, Int>> = buildList {
+        connection.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT thread_id, window_size, overlap FROM pending_index").use { rs ->
+                while (rs.next()) add(Triple(rs.getString(1), rs.getInt(2), rs.getInt(3)))
+            }
+        }
+    }
+
+    internal fun messageFacts(thread: String?, owner: String?, incoming: Boolean, first: Boolean,
+                              window: LongRange?, limit: Int, phrase: String? = null): Pair<Long, List<StoredMessage>> {
+        require(limit in 1..40)
+        val filters = mutableListOf<String>()
+        if (thread != null) filters.add("thread_id = ?")
+        if (owner != null) filters.add(if (incoming) "sender_name <> ?" else "sender_name = ?")
+        if (window != null) filters.add("timestamp_ms BETWEEN ? AND ?")
+        if (phrase != null) filters.add("instr(lower(content), lower(?)) > 0")
+        val where = if (filters.isEmpty()) "" else " WHERE " + filters.joinToString(" AND ")
+        val order = if (first) "ASC" else "DESC"
+        val sql = "SELECT id, thread_id, sender_name, content, timestamp_ms, COUNT(*) OVER () FROM messages" +
+            where + " ORDER BY timestamp_ms $order, id $order LIMIT $limit"
+        connection.prepareStatement(sql).use { stmt ->
+            var index = 1
+            listOfNotNull(thread, owner).forEach { stmt.setString(index++, it) }
+            if (window != null) {
+                stmt.setLong(index++, window.first)
+                stmt.setLong(index++, window.last)
+            }
+            if (phrase != null) stmt.setString(index, phrase)
+            stmt.executeQuery().use { rows ->
+                val messages = mutableListOf<StoredMessage>()
+                var total = 0L
+                while (rows.next()) {
+                    total = rows.getLong(6)
+                    messages.add(StoredMessage(rows.getLong(1), rows.getString(2),
+                        rows.getString(3), rows.getString(4), rows.getLong(5)))
+                }
+                return total to messages
+            }
+        }
+    }
+
     fun insertMessage(
         threadId: String,
         senderName: String,
@@ -213,6 +277,10 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
         }
 
         inTransaction {
+            connection.prepareStatement("DELETE FROM pending_index WHERE thread_id = ?").use {
+                it.setString(1, threadId)
+                it.executeUpdate()
+            }
             connection.prepareStatement("DELETE FROM message_chunks WHERE thread_id = ?").use { stmt ->
                 stmt.setString(1, threadId)
                 stmt.executeUpdate()
@@ -252,17 +320,32 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
         }
     }
 
-    fun loadAllEmbeddings(): List<Pair<StoredChunk, FloatArray>> {
+    fun loadAllEmbeddings(): List<Pair<StoredChunk, FloatArray>> = buildList {
+        forEachEmbedding(null, null) { chunk, vector -> add(chunk to vector) }
+    }
+
+    internal fun forEachEmbedding(
+        model: String?,
+        threadId: String?,
+        consume: (StoredChunk, FloatArray) -> Unit
+    ) {
+        val conditions = listOfNotNull(
+            model?.let { "e.model_name = ?" },
+            threadId?.let { "c.thread_id = ?" }
+        )
+        val where = if (conditions.isEmpty()) "" else conditions.joinToString(" AND ", "WHERE ")
+
         val sql = """
             SELECT c.id, c.thread_id, c.start_message_id, c.end_message_id, c.chunk_text,
                    e.embedding_json, e.model_name
             FROM message_chunks c
             INNER JOIN chunk_embeddings e ON e.chunk_id = c.id
+            $where
         """.trimIndent()
 
-        val results = mutableListOf<Pair<StoredChunk, FloatArray>>()
-        connection.createStatement().use { stmt ->
-            stmt.executeQuery(sql).use { rs ->
+        connection.prepareStatement(sql).use { stmt ->
+            listOfNotNull(model, threadId).forEachIndexed { i, value -> stmt.setString(i + 1, value) }
+            stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     val chunk = StoredChunk(
                         id = rs.getLong("id"),
@@ -276,11 +359,10 @@ class ChatDatabase(dbPath: String = "local-chat-rag.db") : AutoCloseable {
                         FloatArraySerializer(),
                         rs.getString("embedding_json")
                     )
-                    results.add(chunk to vector)
+                    consume(chunk, vector)
                 }
             }
         }
-        return results
     }
 
     private fun <T> inTransaction(block: () -> T): T {

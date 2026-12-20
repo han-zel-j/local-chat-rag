@@ -31,3 +31,14 @@ CREATE TABLE IF NOT EXISTS chunk_embeddings (
     model_name TEXT NOT NULL,
     FOREIGN KEY (chunk_id) REFERENCES message_chunks(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS pending_index (
+    thread_id TEXT PRIMARY KEY,
+    window_size INTEGER NOT NULL,
+    overlap INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS desktop_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    display_name TEXT NOT NULL
+);

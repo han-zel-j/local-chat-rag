@@ -2,8 +2,7 @@ package core.rag
 
 import core.db.ChatDatabase
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.*
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -45,7 +44,8 @@ data class ImportResult(
     val chunkCount: Int,
     val embeddingCount: Int,
     val newMessageCount: Int = messageCount,
-    val skippedReindex: Boolean = false
+    val skippedReindex: Boolean = false,
+    val deferred: Boolean = false
 )
 
 object MessengerImporter {
@@ -72,12 +72,26 @@ object MessengerImporter {
         fallbackTitle: String = "Imported Thread",
         fixMetaEncoding: Boolean = true
     ): ParsedThread {
-        val root = json.parseToJsonElement(rawJson).jsonObject
-        if ("threadName" in root) {
-            return parseE2eeJson(rawJson, fallbackTitle)
+        val root = json.parseToJsonElement(rawJson) as? JsonObject
+            ?: throw IllegalArgumentException("Expected a Messenger conversation object.")
+        val rows = root["messages"] as? JsonArray
+            ?: throw IllegalArgumentException("This file has no Messenger messages array.")
+        val names = (root["participants"] ?: JsonArray(emptyList())).jsonArray.map { entry ->
+            val name = (if (entry is JsonObject) entry["name"] else entry) as? JsonPrimitive
+            require(name != null && name.isString) { "Invalid Messenger participant name." }
+            name
+        }
+        // Participant representation varies independently of the message schema.
+        val standard = rows.any { it is JsonObject && ("sender_name" in it || "timestamp_ms" in it) }
+        val secure = rows.any { it is JsonObject && ("senderName" in it || "timestamp" in it) }
+        require(!(standard && secure)) { "Mixed message formats. Import each export separately." }
+        if (secure || (!standard && "threadName" in root)) {
+            return parseE2eeJson(JsonObject(root + ("participants" to JsonArray(names))), fallbackTitle)
         }
 
-        val export = json.decodeFromString(MessengerExport.serializer(), rawJson)
+        val participantsJson = JsonArray(names.map { JsonObject(mapOf("name" to it)) })
+        val export = json.decodeFromJsonElement(MessengerExport.serializer(),
+            JsonObject(root + ("participants" to participantsJson)))
         val clean: (String) -> String = { text ->
             if (fixMetaEncoding) decodeMetaUtf8(text) else text
         }
@@ -113,14 +127,17 @@ object MessengerImporter {
         )
     }
 
-    private fun parseE2eeJson(rawJson: String, fallbackTitle: String): ParsedThread {
-        val export = json.decodeFromString(E2eeExport.serializer(), rawJson)
+    private fun parseE2eeJson(root: JsonObject, fallbackTitle: String): ParsedThread {
+        val export = json.decodeFromJsonElement(E2eeExport.serializer(), root)
         val participants = export.participants.filter { it.isNotBlank() }
         val messages = export.messages
             .mapNotNull { msg ->
                 if (msg.isUnsent) return@mapNotNull null
                 if (msg.type != null && msg.type != "text") return@mapNotNull null
                 val text = msg.text?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                require(msg.senderName.isNotBlank() && msg.timestamp > 0) {
+                    "A secure message is missing its sender or timestamp."
+                }
                 ParsedMessage(
                     senderName = msg.senderName,
                     timestampMs = msg.timestamp,
@@ -227,6 +244,12 @@ object MessengerImporter {
         )
     }
 
+    fun finishPending(db: ChatDatabase, client: OllamaClient) {
+        for ((id, window, overlap) in db.pendingIndexes()) {
+            importThread(ParsedThread(id, emptyList(), emptyList()), db, client, window, overlap, 32, true)
+        }
+    }
+
     fun importPath(
         path: Path,
         db: ChatDatabase,
@@ -235,8 +258,11 @@ object MessengerImporter {
         overlap: Int = 1,
         fixMetaEncoding: Boolean = true,
         batchSize: Int = 32,
-        forceReindex: Boolean = false
+        forceReindex: Boolean = false,
+        searchOnly: Boolean = false,
+        allowDeferred: Boolean = false
     ): List<ImportResult> {
+        var offline = searchOnly
         return discoverThreadFileGroups(path).map { fileGroup ->
             val thread = parseThreadFiles(fileGroup, fixMetaEncoding = fixMetaEncoding)
             importThread(
@@ -246,7 +272,9 @@ object MessengerImporter {
                 windowSize = windowSize,
                 overlap = overlap,
                 batchSize = batchSize,
-                forceReindex = forceReindex
+                forceReindex = forceReindex,
+                searchOnly = offline,
+                onUnavailable = if (allowDeferred) ({ offline = true }) else null
             )
         }
     }
@@ -258,7 +286,9 @@ object MessengerImporter {
         windowSize: Int,
         overlap: Int,
         batchSize: Int,
-        forceReindex: Boolean
+        forceReindex: Boolean,
+        searchOnly: Boolean = false,
+        onUnavailable: (() -> Unit)? = null
     ): ImportResult {
         require(windowSize > 0) { "windowSize must be greater than 0." }
         require(overlap >= 0) { "overlap must be non-negative." }
@@ -306,8 +336,20 @@ object MessengerImporter {
             )
         }
 
-        val embeddings = expectedChunks.chunked(batchSize).flatMap { batch ->
-            ollamaClient.embedDocuments(batch.map { it.chunkText })
+        fun defer(): ImportResult {
+            db.deferIndex(thread.threadId, windowSize, overlap)
+            return ImportResult(thread.threadId, allMessages.size, existingChunks.size, 0, newMessages, true, deferred = true)
+        }
+        if (searchOnly) return defer()
+        val embeddings = try {
+            expectedChunks.chunked(batchSize).flatMap { batch ->
+                ollamaClient.embedDocuments(batch.map { it.chunkText })
+            }
+        } catch (e: Exception) {
+            if (onUnavailable == null || (e !is java.io.IOException && e !is IllegalStateException &&
+                    e !is kotlinx.serialization.SerializationException)) throw e
+            onUnavailable()
+            return defer()
         }
 
         check(embeddings.size == expectedChunks.size) {

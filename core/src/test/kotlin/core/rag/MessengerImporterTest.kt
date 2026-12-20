@@ -18,6 +18,36 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MessengerImporterTest {
+    @Test
+    fun `secure export without threadName preserves text and ignores unsent messages`() {
+        val thread = MessengerImporter.parseJson("""
+            {"participants":["Alex","Jamie"],"messages":[
+              {"senderName":"Alex","timestamp":20,"text":"Hello"},
+              {"senderName":"Jamie","timestamp":10,"text":"Hidden","isUnsent":true}
+            ]}
+        """, fallbackTitle = "Example")
+        assertEquals("Example", thread.threadId)
+        assertEquals(listOf("Alex", "Jamie"), thread.participants)
+        assertEquals(listOf(ParsedMessage("Alex", 20L, "Hello")), thread.messages)
+    }
+
+    @Test
+    fun `standard messages with string and object participants retain thread path`() {
+        val thread = MessengerImporter.parseJson("""
+            {"participants":["Alex",{"name":"Jamie"}],"thread_path":"inbox/demo",
+             "messages":[{"sender_name":"Jamie","timestamp_ms":42,"content":"Hi"}]}
+        """)
+        assertEquals("inbox/demo", thread.threadId)
+        assertEquals(listOf("Alex", "Jamie"), thread.participants)
+        assertEquals("Hi", thread.messages.single().content)
+    }
+
+    @Test
+    fun `invalid secure text cannot create a timestamp zero message`() {
+        assertFailsWith<IllegalArgumentException> {
+            MessengerImporter.parseJson("""{"threadName":"Test","messages":[{"senderName":"Alex","text":"Hi"}]}""")
+        }
+    }
 
     @Test
     fun `parseFile loads sample-data message_1 json cleanly`() {

@@ -31,7 +31,9 @@ data class HealthResponse(
     val status: String,
     val dbPath: String,
     val embedModel: String,
-    val chatModel: String
+    val chatModel: String,
+    val pending: Int = 0,
+    val needsSetup: Boolean = false
 )
 
 @Serializable
@@ -53,7 +55,8 @@ data class ImportRequest(
     val path: String,
     val windowSize: Int = 3,
     val overlap: Int = 1,
-    val forceReindex: Boolean = false
+    val forceReindex: Boolean = false,
+    val searchOnly: Boolean = false
 )
 
 @Serializable
@@ -72,7 +75,8 @@ data class ImportResponse(
     val totalThreads: Int,
     val totalNewMessages: Int,
     val totalEmbeddings: Int,
-    val skippedCount: Int
+    val skippedCount: Int,
+    val deferred: Int = 0
 )
 
 @Serializable
@@ -80,7 +84,8 @@ data class AskRequest(
     val question: String,
     val topK: Int = 3,
     val minScore: Double = 0.0,
-    val threadId: String? = null
+    val threadId: String? = null,
+    val searchOnly: Boolean = false
 )
 
 @Serializable
@@ -112,13 +117,16 @@ private data class ServerConfig(
 fun Application.configureRagServer(
     db: ChatDatabase,
     ollamaClient: OllamaClient,
-    dbPath: String
+    dbPath: String,
+    modelPath: Path = Path.of(System.getProperty("user.home"), ".local-chat-rag", "chat-model.txt")
 ) {
     val jsonFormat = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
-    val engine = RagEngine(db, ollamaClient)
+    val legacyOwner = System.getenv("RAG_OWNER_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+    var owner = db.desktopName() ?: legacyOwner
+    var engine = RagEngine(db, ollamaClient, ownerName = owner)
     val dbLock = Any()
 
     install(ContentNegotiation) {
@@ -126,13 +134,90 @@ fun Application.configureRagServer(
     }
 
     routing {
+        get("/profile") {
+            if (call.request.headers["X-Local-Chat"] != "desktop") {
+                return@get call.respond(HttpStatusCode.BadRequest, ErrorResponse("Missing client header"))
+            }
+            val name = withContext(Dispatchers.IO) { synchronized(dbLock) { owner.orEmpty() } }
+            call.response.headers.append("Cache-Control", "no-store")
+            call.respond(mapOf("displayName" to name))
+        }
+
+        post("/profile") {
+            if (call.request.headers["X-Local-Chat"] != "desktop") {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("Missing client header"))
+            }
+            val name = call.receiveText().trim()
+            if (name.length > 200 || name.any { it.isISOControl() }) {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("Invalid display name"))
+            }
+            withContext(Dispatchers.IO) {
+                synchronized(dbLock) {
+                    db.saveDesktopName(name)
+                    owner = name
+                    engine = RagEngine(db, ollamaClient, ownerName = name)
+                }
+            }
+            call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))
+        }
+
+        get("/models") {
+            val menu = try {
+                withContext(Dispatchers.IO) { modelMenu(ollamaClient) }
+            } catch (e: Exception) {
+                return@get call.respond(HttpStatusCode.BadGateway, ErrorResponse("Check Ollama and retry."))
+            }
+            call.respond(menu)
+        }
+        post("/models") {
+            if (call.request.headers["X-Local-Chat"] != "desktop") {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("Missing client header"))
+            }
+            val name = call.receiveText().trim()
+            if (name.isEmpty() || name.length > 512 || name.any { it.isISOControl() }) {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("Invalid model"))
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    synchronized(dbLock) {
+                        ollamaClient.selectLocalModel(name) { ModelSettings(modelPath).save(name) }
+                    }
+                }
+            } catch (e: IllegalArgumentException) {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("Model unavailable"))
+            } catch (e: Exception) {
+                return@post call.respond(HttpStatusCode.BadGateway, ErrorResponse("Could not select model"))
+            }
+            call.respond(HttpStatusCode.OK, mapOf("chatModel" to name))
+        }
+
+        post("/index-pending") {
+            if (call.request.headers["X-Local-Chat"] != "desktop") {
+                return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse("Missing client header"))
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    synchronized(dbLock) { MessengerImporter.finishPending(db, ollamaClient) }
+                }
+            } catch (e: Exception) {
+                return@post call.respond(HttpStatusCode.BadGateway,
+                    ErrorResponse("Indexing incomplete. Check Ollama and the embedding model, then retry."))
+            }
+            call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))
+        }
+
         get("/health") {
+            val (count, missingProfile) = withContext(Dispatchers.IO) {
+                synchronized(dbLock) { db.pendingIndexes().size to (owner == null) }
+            }
             call.respond(
                 HealthResponse(
                     status = "ok",
                     dbPath = dbPath,
                     embedModel = ollamaClient.model,
-                    chatModel = ollamaClient.chatModel
+                    chatModel = ollamaClient.chatModel,
+                    pending = count,
+                    needsSetup = missingProfile
                 )
             )
         }
@@ -197,7 +282,9 @@ fun Application.configureRagServer(
                             ollamaClient = ollamaClient,
                             windowSize = request.windowSize,
                             overlap = request.overlap,
-                            forceReindex = request.forceReindex
+                            forceReindex = request.forceReindex,
+                            searchOnly = request.searchOnly,
+                            allowDeferred = true
                         )
                     }
                 }
@@ -219,11 +306,14 @@ fun Application.configureRagServer(
                         totalThreads = dtos.size,
                         totalNewMessages = dtos.sumOf { it.newMessageCount },
                         totalEmbeddings = dtos.sumOf { it.embeddingCount },
-                        skippedCount = dtos.count { it.skippedReindex }
+                        skippedCount = dtos.count { it.skippedReindex },
+                        deferred = results.count { it.deferred }
                     )
                 )
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.UnprocessableEntity, ErrorResponse("Failed to parse Messenger JSON: ${e.message}"))
+                call.respond(HttpStatusCode.UnprocessableEntity, ErrorResponse(
+                    "Could not read this Messenger export. Check the JSON format and message fields."
+                ))
             } catch (e: IllegalArgumentException) {
                 call.respond(HttpStatusCode.BadRequest, ErrorResponse(e.message ?: "Invalid import parameters."))
             } catch (e: IllegalStateException) {
@@ -264,7 +354,8 @@ fun Application.configureRagServer(
                             question = request.question.trim(),
                             topK = request.topK,
                             minScore = request.minScore,
-                            threadId = threadFilter
+                            threadId = threadFilter,
+                            searchOnly = request.searchOnly
                         )
                     }
                 }
@@ -315,13 +406,16 @@ fun main(args: Array<String>) {
         chatModel = config.chatModel
     )
 
+    val modelPath = Path.of(System.getProperty("user.home"), ".local-chat-rag", "chat-model.txt")
+    if ("--chat-model" !in args) ModelSettings(modelPath).restore(ollama)
+
     ChatDatabase(config.dbPath).use { db ->
         println(
             "Local Chat RAG server listening on http://${config.host}:${config.port} " +
-                "(db=${config.dbPath}, embed=${config.embedModel}, chat=${config.chatModel})"
+                "(db=${config.dbPath}, embed=${config.embedModel}, chat=${ollama.chatModel})"
         )
         embeddedServer(CIO, port = config.port, host = config.host) {
-            configureRagServer(db = db, ollamaClient = ollama, dbPath = config.dbPath)
+            configureRagServer(db = db, ollamaClient = ollama, dbPath = config.dbPath, modelPath = modelPath)
         }.start(wait = true)
     }
 }

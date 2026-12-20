@@ -31,3 +31,38 @@ bin/
 *.db
 *.db-wal
 *.db-shm
+
+# Local launcher identity
+.rag-owner.local
+
+# Local IDE files and database journals
+.idea/
+*.iml
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Keep personal exports outside Git. Only the synthetic demo belongs in sample-data.
+message_*.json
+export_report.json
+/facebook-*/
+/messages/
+!sample-data/message_1.json
+/exports/
+/private-data/
+*.zip
+*.env
+.env.*
+
+# Local tests, database side files and extra copies of exports
+*.sqlite3-*
+*.sqlite-journal
+*.log
+*.bak
+*.jsonl
+**/messages/inbox/
+**/messages/archived_threads/
+**/messages/message_requests/
+**/messages/filtered_threads/

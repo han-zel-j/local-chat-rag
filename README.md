@@ -2,6 +2,8 @@
 
 I usually remember one word from a group chat, like *slides*, but forget who sent the message or which group it was in. I built this Windows app so I could search my exported Messenger chats in one place and read the original exchange.
 
+![Kotlin, Compose Desktop, Ktor, SQLite and optional Ollama](docs/nodescribe/stack.svg)
+
 ![Local Chat RAG showing the latest message in the sample group in dark mode](docs/screenshots/latest.png)
 
 ## Try it with four messages
@@ -35,6 +37,18 @@ That also changed how I tested the app. I wanted the answer to “How many messa
 During one test, I asked for the meeting time and room. The small model couldn't give an answer the app could verify, but the first source had the exact line about Room 302. That's why I kept the original messages one click away.
 
 Try asking `Ano ang pinag-usapan namin kahapon?` in a selected chat. For mixed Ilocano, Filipino and English conversations, I found it more useful to show dated highlights in the speakers' own words. A highlight can miss context. Expand the sources to read the exchange.
+
+## How a question reaches your messages
+
+**Exact search.** Try `search: slides`. The desktop app sends the question to the local API. SQLite returns the matching message about Room 302, even with Ollama closed.
+
+![Exact search travels from Compose Desktop through Ktor and RagEngine to SQLite and returns the matching messages.](docs/nodescribe/search.svg)
+
+**AI auto.** For a question that needs retrieval, the app compares the question embedding with stored chat vectors. It sends the closest excerpts to Ollama with numbered sources. For this kind of answer, the quoted text must appear in the cited excerpt. If that check fails, the app shows the closest excerpts so you can read them yourself.
+
+![RagEngine reads indexed chats from SQLite, uses Ollama to embed the question and request a quote, then checks the source before returning the result.](docs/nodescribe/retrieval.svg)
+
+[View both diagrams without animation](docs/nodescribe/static.md)
 
 ## Using your own export
 
